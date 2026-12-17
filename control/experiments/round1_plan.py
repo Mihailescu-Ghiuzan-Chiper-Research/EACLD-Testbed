@@ -88,7 +88,7 @@ def make_plan(cfg, phase):
     groups = []
     # T1: shared block seed, amplitudes, outage schedule and standard normals.
     for j in range(1, 8):
-        pairs = [(MODES[(j - 1) % 2] if j < 7 else "degraded", 0)] if pilot else [
+        pairs = [(MODES[(j - 1) % 2] if j < 7 else "degraded", 9 if j == 7 else 0)] if pilot else [
             (m, i) for m in MODES for i in range(10)]
         for mode, i in pairs:
             order = list(CAUSES)
@@ -170,9 +170,11 @@ def make_plan(cfg, phase):
             (m, i) for m in MODES for i in range(cfg["t4_repetitions_per_mode"])]
         for mode, i in pairs:
             p = base_profile(cfg, phase, "T4", mode, i)
+            # Keep the reference available in every matched T4 scenario:
+            # a reference-only defect must be observable, not an outage.
+            p["probes"]["reference"]["unavailable"] = False
             if cause == "REF":
                 p["offsets_mC"]["reference"] = 6912
-                p["probes"]["reference"]["unavailable"] = False
             groups.append(group([unit(cfg, phase, "T4", f"T4.{j}", mode, i,
                                        cause, truth=truth, profile=p)]))
     # T5: independent executions in balanced order with the same profile.
@@ -181,7 +183,8 @@ def make_plan(cfg, phase):
             (m, i) for m in MODES for i in range(cfg["t5_pairs_per_cause_mode"])]
         for mode, i in pairs:
             p = base_profile(cfg, phase, "T5", mode, i)
-            order = LIVE if (j + MODES.index(mode) + i) % 2 == 0 else LIVE[::-1]
+            order = (LIVE if j < 2 else LIVE[::-1]) if pilot else (
+                LIVE if (j + MODES.index(mode) + i) % 2 == 0 else LIVE[::-1])
             rows = [unit(cfg, phase, "T5", "live", mode, i, cause,
                          suffix="-"+policy[:2], profile=p, policy=policy) for policy in order]
             groups.append(group(rows, rows[0]["id"].rsplit("-",1)[0]))

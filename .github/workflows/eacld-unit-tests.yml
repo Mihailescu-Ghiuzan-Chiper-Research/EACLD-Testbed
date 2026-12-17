@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/h4-experiment-runner
+      - feature/round1-campaign
   workflow_dispatch:
 
 jobs:
@@ -71,3 +72,17 @@ jobs:
         run: python -m pip install -r reference/services/reference/requirements.txt httpx
       - name: Test reference fault controls on HTTP interfaces
         run: PYTHONPATH=reference/services/reference:shared python -m unittest discover -s reference/tests -v
+
+  round1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install service dependencies
+        run: python -m pip install -r core/services/core/requirements.txt -r nodes/services/nodes/requirements.txt -r reference/services/reference/requirements.txt httpx pytest
+      - name: Round 1 regression and deterministic plans
+        run: bash control/experiments/verify_round1.sh
+      - name: Verify the source compiles
+        run: python -m compileall -q control/experiments shared/eacld_contracts nodes/services/nodes/src reference/services/reference/src core/services/core/src
