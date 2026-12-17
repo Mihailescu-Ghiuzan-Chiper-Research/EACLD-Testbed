@@ -19,6 +19,7 @@ from .experiment_api import (
     summarize_reading, summarize_diagnosis,
 )
 from .runner import DiagnosisRunner, load_engine
+from .round1 import evaluate_round1, identity as round1_identity
 from .verifier import FrameVerifier, load_keyring
 
 LOGGER = logging.getLogger(__name__)
@@ -126,6 +127,9 @@ def create_control_server(runner: DiagnosisRunner, gateway: CoreMqtt, *,
             if not self.allowed():
                 self.send_json(403, {"detail": "forbidden"})
                 return
+            if self.path == "/v1/round1/status":
+                self.send_json(200, {"status": "ok", **round1_identity(runner)})
+                return
             if self.path.startswith("/v1/telemetry/latest?"):
                 try:
                     node_id = parse_node(self.path)
@@ -183,6 +187,9 @@ def create_control_server(runner: DiagnosisRunner, gateway: CoreMqtt, *,
             if not self.allowed():
                 self.send_json(403, {"detail": "forbidden"})
                 return
+            if self.path == "/v1/round1/evaluate":
+                self.round1_evaluate()
+                return
             if self.path not in ("/v1/diagnose", "/v1/evaluate"):
                 self.send_json(404, {"detail": "not found"})
                 return
@@ -225,6 +232,36 @@ def create_control_server(runner: DiagnosisRunner, gateway: CoreMqtt, *,
                 return
             except (OSError, psycopg.Error, ArithmeticError):
                 LOGGER.exception("VM-CORE diagnosis failed")
+                self.send_json(503, {"detail": "diagnosis backend unavailable"})
+                return
+            self.send_json(200, result)
+
+        def round1_evaluate(self):
+            if not gateway.ready.is_set():
+                self.send_json(503, {"detail": "MQTT not ready"})
+                return
+            try:
+                n = int(self.headers.get("Content-Length", "-1"))
+                if not 1 <= n <= MAX_REQUEST:
+                    raise ValueError("invalid request size")
+                payload = json.loads(self.rfile.read(n))
+                if not isinstance(payload, dict):
+                    raise ValueError("invalid object")
+                extras = {k: payload.pop(k) for k in (
+                    "random_seed", "integrity", "freshness",
+                    "expose_integrity", "expose_freshness", "policy")}
+                kwargs = _valid_request(payload, runner.config["modes"])
+                if "selected_telemetry_id" not in kwargs:
+                    raise ValueError("exact telemetry ID required")
+                result = evaluate_round1(runner, **kwargs, **extras)
+            except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                self.send_json(400, {"detail": "invalid Round 1 request"})
+                return
+            except LookupError:
+                self.send_json(404, {"detail": "selected telemetry unavailable"})
+                return
+            except (OSError, psycopg.Error, ArithmeticError):
+                LOGGER.exception("Round 1 diagnosis failed")
                 self.send_json(503, {"detail": "diagnosis backend unavailable"})
                 return
             self.send_json(200, result)

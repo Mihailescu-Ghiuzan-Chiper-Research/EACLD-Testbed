@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "node_id": 1,
+  "humidity_mPct": 50000,
+  "threshold_mC": 3000,
+  "seed_start": 20261217,
+  "seeds": 10,
+  "timeout_seconds": 120,
+  "poll_seconds": 0.5,
+  "model_sha256": "eb31203ec809d5b04436782703ebc65286c8fea33d053c83a84189b87c6dede8",
+  "config_sha256": "0cea39ef84a4e189fa32ebc0afea0880b30d8089bb9666d3f8acc975d106fb19",
+  "blocks_per_mode": 10,
+  "t3_repetitions_per_mode": 2,
+  "t4_repetitions_per_mode": 6,
+  "t5_pairs_per_cause_mode": 5,
+  "phase_full_enabled": false
+}

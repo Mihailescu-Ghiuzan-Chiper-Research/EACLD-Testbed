@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import logging
 import os
@@ -23,6 +23,7 @@ import uvicorn
 
 from eacld_contracts.frame import CHALLENGE_RESPONSE_TYPE, TELEMETRY_TYPE
 from eacld_contracts.probe_condition import ProbeCondition
+from eacld_contracts.measurement_offset import MeasurementOffset
 from eacld_contracts.interfaces import MQTT_BROKER_HOST, MQTT_BROKER_PORT
 from eacld_contracts.topics import raw_topic
 
@@ -50,6 +51,11 @@ class ProbeConditionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     unavailable: bool
     latency_ms: int = Field(ge=0, le=2000)
+
+
+class Round1OffsetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    offset_mC: int = Field(ge=-100000, le=100000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +139,7 @@ class NodesService:
             ) for item in config.nodes
         }
         self.sensors = {item.node_id: VirtualSensor(item.bias) for item in config.nodes}
+        self.round1_offset = MeasurementOffset()
         self._sensor_lock = threading.RLock()
         self._bias_revision = {item.node_id: 0 for item in config.nodes}
 
@@ -171,6 +178,8 @@ class NodesService:
         observation = self.plant.read()
         with self._sensor_lock:
             measurement = self.sensors[node_id].measure(observation)
+            if message_type == CHALLENGE_RESPONSE_TYPE:
+                measurement = replace(measurement, temperature_mC=self.round1_offset.apply(measurement.temperature_mC))
             return self.producers[node_id].emit(message_type, measurement, nonce=nonce)
 
     def challenge(self, node_id: int, nonce: bytes):
@@ -280,6 +289,14 @@ def create_control_app(service: NodesService | None = None, *,
         return {"status": "ok", "service_version": SERVICE_VERSION}
 
     if service is not None:
+        @app.get("/v1/round1/offset")
+        def round1_offset():
+            return service.round1_offset.snapshot()
+
+        @app.post("/v1/round1/offset")
+        def set_round1_offset(command: Round1OffsetUpdate):
+            return service.round1_offset.configure(command.offset_mC)
+
         @app.get("/v1/probe-condition")
         def probe_condition() -> dict:
             return condition.snapshot()

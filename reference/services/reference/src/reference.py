@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from eacld_contracts.probe_condition import ProbeCondition
+from eacld_contracts.measurement_offset import MeasurementOffset
 import uvicorn
 
 from eacld_contracts.interfaces import PLANT_STATE, REFERENCE_READ
@@ -90,6 +91,11 @@ class ProbeConditionUpdate(BaseModel):
     latency_ms: int = Field(ge=0, le=2000)
 
 
+class Round1OffsetUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    offset_mC: int = Field(ge=-100000, le=100000)
+
+
 class HealthResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     status: str
@@ -100,6 +106,7 @@ class ReferenceAcquisition:
     def __init__(self, plant: PlantReferenceClient, *,
                  clock: Callable[[], datetime] | None = None):
         self.plant = plant
+        self.round1_offset = MeasurementOffset()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def read(self) -> ReferenceReadResponse:
@@ -108,7 +115,7 @@ class ReferenceAcquisition:
         if acquired_at.tzinfo is None or acquired_at.utcoffset() is None:
             raise ValueError("reference acquisition clock must be timezone-aware")
         return ReferenceReadResponse(
-            temperature_mC=sample.temperature_mC,
+            temperature_mC=self.round1_offset.apply(sample.temperature_mC),
             status="ok",
             timestamp=acquired_at.astimezone(timezone.utc)
                                  .isoformat(timespec="milliseconds")
@@ -139,6 +146,7 @@ def create_probe_app(acquisition: ReferenceAcquisition | None = None,
 
 
 def create_control_app(*, condition: ProbeCondition | None = None,
+                       acquisition: ReferenceAcquisition | None = None,
                        allowed_sources: frozenset[str] =
                        frozenset({"10.60.30.10", "127.0.0.1"})) -> FastAPI:
     """NET-CONTROL health-only API, restricted to VM-CONTROL and local checks."""
@@ -156,6 +164,15 @@ def create_control_app(*, condition: ProbeCondition | None = None,
     @app.get("/healthz", response_model=HealthResponse)
     def health() -> HealthResponse:
         return HealthResponse(status="ok", service_version=SERVICE_VERSION)
+
+    if acquisition is not None:
+        @app.get("/v1/round1/offset")
+        def round1_offset():
+            return acquisition.round1_offset.snapshot()
+
+        @app.post("/v1/round1/offset")
+        def set_round1_offset(command: Round1OffsetUpdate):
+            return acquisition.round1_offset.configure(command.offset_mC)
 
     @app.get("/v1/probe-condition")
     def probe_condition() -> dict:
@@ -178,12 +195,13 @@ class SignalManagedServer(uvicorn.Server):
 
 async def serve(acquisition: ReferenceAcquisition | None = None) -> None:
     """Run separate NET-PROBE and NET-CONTROL listeners in one container."""
+    acquisition = acquisition or ReferenceAcquisition(PlantReferenceClient())
     condition = ProbeCondition()
     probe = SignalManagedServer(uvicorn.Config(
         create_probe_app(acquisition, condition), host="0.0.0.0", port=8201,
         log_level="info", access_log=False))
     control = SignalManagedServer(uvicorn.Config(
-        create_control_app(condition=condition), host="0.0.0.0", port=8300,
+        create_control_app(condition=condition, acquisition=acquisition), host="0.0.0.0", port=8300,
         log_level="info", access_log=False))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
